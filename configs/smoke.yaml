@@ -1,0 +1,62 @@
+# Smoke test / quick demo configuration
+# Runs on CPU in ~3-5 minutes: 80 sequences, ESM-2 8M, frozen embeddings
+# Use this for: first-time setup, CI, quick iteration, demo
+
+data:
+  dataset_path: "data/processed/property_dataset.csv"
+  seq_col: "sequence"
+  tasks:
+    - "is_antimicrobial"
+    - "is_hemolytic"
+    - "is_cell_penetrating"
+  split:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  seed: 42
+
+features:
+  esm_model: "facebook/esm2_t6_8M_UR50D"
+  max_length: 256
+  pooling: "mean"
+  cache_dir: "data/processed/embeddings"
+  use_biophysical: true
+
+model:
+  architecture: "mlp"
+  esm_dim: 320
+  biophysical_dim: 34
+  hidden_dims: [256, 128, 64]
+  dropout: 0.2
+  multi_task: true
+
+finetune:
+  enabled: false
+
+gnn:
+  k_neighbors: 10
+  layer_type: "gat"
+  hidden_dims: [256, 128]
+  heads: 4
+
+training:
+  batch_size: 32
+  epochs: 80
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  lr_patience: 10
+  early_stop_patience: 20
+  grad_clip_norm: 1.0
+  class_weight: "balanced"
+  use_amp: false
+
+evaluation:
+  cv_folds: 1
+  metrics: ["auroc", "auprc", "mcc", "f1", "accuracy"]
+  save_figures: true
+
+output:
+  model_dir: "outputs/checkpoints"
+  results_dir: "outputs"
+  figure_dir: "outputs/figures"
+  save_predictions: true

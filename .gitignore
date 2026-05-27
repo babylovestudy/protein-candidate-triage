@@ -26,6 +26,5 @@ Thumbs.db
 # Data cache (embeddings cached by ESM-2)
 data/processed/embeddings/
 
-# Secrets
-.env
-*.yaml.password
+# Local-only files (not for GitHub)
+GUIDE_CN.md

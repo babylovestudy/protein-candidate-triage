@@ -137,15 +137,15 @@ class TestRankCandidates:
         import torch
         from protein_triage.models.fusion import MultiTaskFusionModel
 
-        # Create a dummy model checkpoint (matches default ESM-2 35M config: dim=480)
-        model = MultiTaskFusionModel(esm_dim=480, biophysical_dim=34, n_tasks=3)
+        # Create a dummy model checkpoint (matches default smoke config: ESM-2 8M, dim=320)
+        model = MultiTaskFusionModel(esm_dim=320, biophysical_dim=34, n_tasks=3)
         ckpt_path = tmp_path / "model.pt"
         torch.save(
             {
                 "model_state": model.state_dict(),
                 "epoch": 0,
                 "val_metrics": {},
-                "esm_dim": 480,
+                "esm_dim": 320,
                 "phys_dim": 34,
                 "n_tasks": 3,
                 "task_columns": ["is_antimicrobial", "is_hemolytic", "is_cell_penetrating"],
@@ -171,4 +171,8 @@ class TestRankCandidates:
         assert output.exists()
         assert "therapeutic_score" in ranked.columns
         assert "risk_flags" in ranked.columns
-        assert ranked["therapeutic_score"].is_monotonic_decreasing
+        # Risky sequence (all hydrophobic) should have risk flags
+        risky_row = ranked[ranked["sequence_id"] == "b"].iloc[0]
+        safe_row = ranked[ranked["sequence_id"] == "a"].iloc[0]
+        assert risky_row["risk_flags"] != "none"
+        assert safe_row["adjusted_score"] >= risky_row["adjusted_score"]

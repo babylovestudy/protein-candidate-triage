@@ -1,0 +1,69 @@
+# Full experiment configuration
+# Recommended hardware: GPU (T4, A10, or better)
+# Uses 2,691 sequences + ESM-2 35M + adapter fine-tuning
+# Expected runtime: ~20-30 min on GPU, hours on CPU
+
+data:
+  dataset_path: "data/processed/property_dataset_v2.csv"
+  seq_col: "sequence"
+  tasks:
+    - "is_antimicrobial"
+    - "is_hemolytic"
+    - "is_cell_penetrating"
+  split:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  seed: 42
+
+features:
+  esm_model: "facebook/esm2_t12_35M_UR50D"
+  max_length: 200
+  pooling: "mean"
+  cache_dir: "data/processed/embeddings"
+  use_biophysical: true
+
+model:
+  architecture: "mlp"
+  esm_dim: 480
+  biophysical_dim: 34
+  hidden_dims: [256, 128, 64]
+  dropout: 0.2
+  multi_task: true
+
+finetune:
+  enabled: true
+  adapter_dim: 64
+  unfreeze_top_n: 2
+  learning_rate: 0.00005
+  grad_accumulation_steps: 4
+  max_length: 150
+  use_amp: true
+
+gnn:
+  k_neighbors: 10
+  layer_type: "gat"
+  hidden_dims: [256, 128]
+  heads: 4
+
+training:
+  batch_size: 16
+  epochs: 50
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  lr_patience: 8
+  early_stop_patience: 15
+  grad_clip_norm: 1.0
+  class_weight: "balanced"
+  use_amp: false
+
+evaluation:
+  cv_folds: 1
+  metrics: ["auroc", "auprc", "mcc", "f1", "accuracy"]
+  save_figures: true
+
+output:
+  model_dir: "outputs/checkpoints"
+  results_dir: "outputs"
+  figure_dir: "outputs/figures"
+  save_predictions: true
