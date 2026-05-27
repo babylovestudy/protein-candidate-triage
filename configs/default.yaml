@@ -1,0 +1,83 @@
+# Protein Candidate Triage — default configuration
+# ============================================================
+
+# --- Data ---
+data:
+  dataset_path: "data/processed/property_dataset_v2.csv"
+  seq_col: "sequence"
+  tasks:
+    - "is_antimicrobial"
+    - "is_hemolytic"
+    - "is_cell_penetrating"
+  split:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  seed: 42
+
+# --- Features ---
+features:
+  # ESM-2 model: t6_8M (dim=320), t12_35M (dim=480), t30_150M (dim=640)
+  esm_model: "facebook/esm2_t12_35M_UR50D"
+  max_length: 200
+  pooling: "mean"
+  cache_dir: "data/processed/embeddings"
+  use_biophysical: true
+
+# --- Model ---
+model:
+  architecture: "mlp"
+  esm_dim: 480
+  biophysical_dim: 34
+  hidden_dims: [256, 128, 64]
+  dropout: 0.2
+  multi_task: true
+
+# --- Fine-tuning (for AdapterESMModel) ---
+finetune:
+  # Whether to use fine-tuning mode instead of frozen embeddings
+  enabled: true
+  # Adapter bottleneck dimension (0 to disable adapters, only unfreeze top layers)
+  adapter_dim: 64
+  # Number of top ESM-2 encoder layers to unfreeze
+  unfreeze_top_n: 2
+  # Learning rate (lower than frozen mode — fine-tuning needs small LR)
+  learning_rate: 0.00005
+  # Effective batch size via gradient accumulation
+  grad_accumulation_steps: 4
+  # Max sequence length (shorter for memory efficiency)
+  max_length: 150
+  # Use mixed precision for memory savings
+  use_amp: true
+
+# --- GNN ---
+gnn:
+  k_neighbors: 10
+  layer_type: "gat"
+  hidden_dims: [256, 128]
+  heads: 4
+
+# --- Training ---
+training:
+  batch_size: 16
+  epochs: 50
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  lr_patience: 8
+  early_stop_patience: 15
+  grad_clip_norm: 1.0
+  class_weight: "balanced"
+  use_amp: false
+
+# --- Evaluation ---
+evaluation:
+  cv_folds: 1
+  metrics: ["auroc", "auprc", "mcc", "f1", "accuracy"]
+  save_figures: true
+
+# --- Output ---
+output:
+  model_dir: "outputs/checkpoints"
+  results_dir: "outputs"
+  figure_dir: "outputs/figures"
+  save_predictions: true

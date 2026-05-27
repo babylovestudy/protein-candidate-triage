@@ -1,0 +1,31 @@
+# Dependencies
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Large model checkpoints
+outputs/checkpoints/
+*.pt
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data cache (embeddings cached by ESM-2)
+data/processed/embeddings/
+
+# Secrets
+.env
+*.yaml.password
