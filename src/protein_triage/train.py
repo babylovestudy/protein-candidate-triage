@@ -499,17 +499,172 @@ def train_baselines(
 
 
 # ---------------------------------------------------------------------------
+# K-fold Cross-Validation
+# ---------------------------------------------------------------------------
+
+def train_cv(
+    config: dict[str, Any] | None = None,
+    config_path: str | Path | None = None,
+    n_folds: int = 5,
+) -> dict[str, Any]:
+    """Run k-fold cross-validation and report mean ± std metrics."""
+    from sklearn.model_selection import StratifiedKFold
+
+    cfg = config or resolve_config(config_path)
+    set_seed(cfg["data"]["seed"])
+    device = get_device()
+
+    dataset_path = cfg["data"].get("dataset_path", "data/processed/property_dataset.csv")
+    df = load_curated_dataset(output_path=dataset_path, seed=cfg["data"]["seed"])
+    task_columns = cfg["data"]["tasks"]
+    sequences = df["sequence"].tolist()
+    labels_all = df[task_columns].to_numpy()
+
+    print(f"Extracting ESM-2 embeddings for {len(sequences)} sequences...")
+    embedder = ESMEmbedder(
+        model_name=cfg["features"]["esm_model"], max_length=cfg["features"]["max_length"],
+        pooling=cfg["features"]["pooling"], cache_dir=cfg["features"].get("cache_dir"),
+        device=str(device),
+    )
+    esm_embeddings = embedder.embed(sequences)
+    biophysical_features = BiophysicalExtractor.extract_batch(sequences)
+
+    n_tasks = len(task_columns)
+    esm_dim = esm_embeddings.shape[1]
+    phys_dim = biophysical_features.shape[1]
+
+    skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=cfg["data"]["seed"])
+    stratify_labels = labels_all[:, 0]
+
+    fold_metrics: list[dict] = []
+
+    for fold_idx, (train_val_idx, test_idx) in enumerate(
+        skf.split(np.arange(len(df)), stratify_labels)
+    ):
+        print(f"\n{'='*50}\nFold {fold_idx + 1}/{n_folds}\n{'='*50}")
+        from sklearn.model_selection import train_test_split
+        val_frac = 0.18
+        train_idx, val_idx = train_test_split(
+            train_val_idx, test_size=val_frac,
+            random_state=cfg["data"]["seed"] + fold_idx,
+        )
+        seq_ids_list = [str(df["sequence_id"].iloc[i]) for i in range(len(df))]
+
+        train_ds = PropertyDataset(
+            esm_embeddings[train_idx], biophysical_features[train_idx],
+            labels_all[train_idx], [seq_ids_list[i] for i in train_idx],
+        )
+        val_ds = PropertyDataset(
+            esm_embeddings[val_idx], biophysical_features[val_idx],
+            labels_all[val_idx], [seq_ids_list[i] for i in val_idx],
+        )
+        test_ds = PropertyDataset(
+            esm_embeddings[test_idx], biophysical_features[test_idx],
+            labels_all[test_idx], [seq_ids_list[i] for i in test_idx],
+        )
+        loaders = build_dataloaders(
+            train_ds, val_ds, test_ds, batch_size=cfg["training"]["batch_size"],
+        )
+
+        model = MultiTaskFusionModel(
+            esm_dim=esm_dim, biophysical_dim=phys_dim, n_tasks=n_tasks,
+            hidden_dims=cfg["model"]["hidden_dims"], dropout=cfg["model"]["dropout"],
+            use_biophysical=True,
+        ).to(device)
+
+        pos_counts = df[task_columns].sum().values
+        neg_counts = len(df) - pos_counts
+        pos_weight = torch.tensor(
+            [neg / max(pos, 1) for pos, neg in zip(pos_counts, neg_counts)],
+            dtype=torch.float32,
+        ).to(device)
+        loss_fn = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+        optimizer = torch.optim.Adam(
+            model.parameters(), lr=cfg["training"]["learning_rate"],
+            weight_decay=cfg["training"]["weight_decay"],
+        )
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=cfg["training"]["lr_patience"],
+        )
+
+        best_val_loss = float("inf")
+        patience_counter = 0
+        for epoch in range(1, cfg["training"]["epochs"] + 1):
+            train_loss = train_epoch(model, loaders["train"], optimizer, loss_fn, device)
+            val_metrics = validate_epoch(model, loaders["val"], loss_fn, device)
+            scheduler.step(val_metrics["val_loss"])
+            if val_metrics["val_loss"] < best_val_loss - 1e-4:
+                best_val_loss = val_metrics["val_loss"]
+                patience_counter = 0
+                save_checkpoint(
+                    model, optimizer, epoch, val_metrics,
+                    f"{cfg['output']['model_dir']}/cv_fold{fold_idx}_best.pt",
+                )
+            else:
+                patience_counter += 1
+            if patience_counter >= cfg["training"]["early_stop_patience"]:
+                break
+
+        load_checkpoint(
+            f"{cfg['output']['model_dir']}/cv_fold{fold_idx}_best.pt",
+            model, map_location=str(device),
+        )
+        test_metrics = validate_epoch(model, loaders["test"], loss_fn, device)
+        fold_metrics.append(test_metrics)
+        print(
+            f"  Fold {fold_idx + 1}: macro_auroc={test_metrics.get('macro_auroc', 0):.3f}, "
+            f"macro_f1={test_metrics.get('macro_f1', 0):.3f}"
+        )
+
+    # Aggregate results
+    agg: dict[str, dict] = {}
+    metric_names = ["macro_auroc", "macro_auprc", "macro_f1", "macro_mcc", "macro_acc"]
+    for m in metric_names:
+        vals = [fm.get(m, 0) for fm in fold_metrics]
+        agg[m] = {
+            "mean": float(np.mean(vals)),
+            "std": float(np.std(vals)),
+            "folds": [float(v) for v in vals],
+        }
+
+    print(f"\n{'='*60}")
+    print(f"{n_folds}-Fold CV Results (Fusion Model)")
+    print(f"{'='*60}")
+    print(f"{'Metric':20s} {'Mean':>8s} {'±Std':>8s}")
+    print("-" * 38)
+    for m in metric_names:
+        print(f"{m:20s} {agg[m]['mean']:8.4f} ±{agg[m]['std']:7.4f}")
+
+    out_dir = Path(cfg["output"]["results_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cv_results = {
+        "n_folds": n_folds,
+        "n_samples": len(df),
+        "aggregated_metrics": agg,
+        "per_fold_metrics": fold_metrics,
+    }
+    with open(out_dir / "cv_results.json", "w") as f:
+        json.dump(cv_results, f, indent=2, default=str)
+    print(f"CV results saved to {out_dir / 'cv_results.json'}")
+
+    return cv_results
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train protein property prediction model")
     parser.add_argument("--config", default=None, help="YAML config path")
-    parser.add_argument("--mode", choices=["train", "ablate"], default="train")
+    parser.add_argument("--mode", choices=["train", "ablate", "cv"], default="train")
+    parser.add_argument("--folds", type=int, default=5, help="Number of CV folds")
     args = parser.parse_args()
 
     if args.mode == "ablate":
         train_baselines(config_path=args.config)
+    elif args.mode == "cv":
+        train_cv(config_path=args.config, n_folds=args.folds)
     else:
         train(config_path=args.config)
 
